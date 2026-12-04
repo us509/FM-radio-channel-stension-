@@ -12,6 +12,14 @@ import "android.net.Uri"
 import "android.os.Handler"
 import "android.os.Looper"
 import "java.lang.Runnable"
+import "java.lang.Thread"
+import "java.net.URL"
+import "java.net.URLEncoder"
+import "java.io.BufferedReader"
+import "java.io.InputStreamReader"
+import "android.webkit.WebView"
+import "android.webkit.WebViewClient"
+import "android.webkit.WebChromeClient"
 import "android.view.accessibility.AccessibilityEvent"
 
 local cjson = require "cjson"
@@ -25,6 +33,7 @@ local mainHandler = Handler(Looper.getMainLooper())
 local APP_NAME = "Smart TV & FM Radio"
 local CREATOR = "Mohammad Usman"
 local WHATSAPP_NUMBER = "923261421100"
+local PLAY_TIMEOUT_MS = 60000 -- 1 minute (60 seconds) for both Radio & TV
 
 -- ==========================================
 -- TTS & Accessibility Focus System
@@ -53,20 +62,21 @@ end
 if radio_player then pcall(function() radio_player.stop() radio_player.release() end) end
 radio_player = MediaPlayer()
 
-local audioManager = service.getSystemService(Context.AUDIO_SERVICE)
 local tv_video_view = nil
+local tv_web_view = nil
 
 local isPlaying = false
 local current_station_index = 1
+local full_category_list = {}
 local current_playing_list = {}
 local current_category_title = ""
-local current_play_type = "" -- "RADIO" ya "TV"
+local current_play_type = "" -- "RADIO" or "TV"
+local current_station_mode = "" -- "RADIO", "TV", or "YT_TV"
+local active_tv_backend = "" -- "VIDEOVIEW" or "WEBVIEW"
+local playRequestNo = 0
 
 local active_radio_api = "https://all.api.radio-browser.info/json"
-local tv_channels_api = "https://iptv-org.github.io/api/channels.json"
-local tv_streams_api = "https://iptv-org.github.io/api/streams.json"
-
-local saved_country_index = prefs.getInt("saved_country_index", 143) -- 143 = Pakistan
+local iptv_m3u_base = "https://iptv-org.github.io/iptv/countries/"
 local total_country_channels = 0
 
 -- Favorites
@@ -86,16 +96,28 @@ local list_tv_music = {}
 local list_tv_sports = {}
 local list_tv_other = {}
 
--- Timeouts
+-- Runnables
 local playRunnable = nil
 local timeoutRunnable = nil
+local sleepRunnable = nil
 
 -- ==========================================
--- Countries List
+-- Countries List (Pakistan #1, Afghanistan #2)
 -- ==========================================
 local countries = {
-{name="All",code="ALL"}, {name="Afghanistan",code="AF"}, {name="Albania",code="AL"}, {name="Algeria",code="DZ"}, {name="American Samoa",code="AS"}, {name="Andorra",code="AD"}, {name="Angola",code="AO"}, {name="Anguilla",code="AI"}, {name="Antarctica",code="AQ"}, {name="Antigua and Barbuda",code="AG"}, {name="Argentina",code="AR"}, {name="Armenia",code="AM"}, {name="Aruba",code="AW"}, {name="Australia",code="AU"}, {name="Austria",code="AT"}, {name="Azerbaijan",code="AZ"}, {name="Bahamas",code="BS"}, {name="Bahrain",code="BH"}, {name="Bangladesh",code="BD"}, {name="Barbados",code="BB"}, {name="Belarus",code="BY"}, {name="Belgium",code="BE"}, {name="Belize",code="BZ"}, {name="Benin",code="BJ"}, {name="Bermuda",code="BM"}, {name="Bhutan",code="BT"}, {name="Bolivia",code="BO"}, {name="Bosnia and Herzegovina",code="BA"}, {name="Botswana",code="BW"}, {name="Bouvet Island",code="BV"}, {name="Brazil",code="BR"}, {name="British Indian Ocean Territory",code="IO"}, {name="British Virgin Islands",code="VG"}, {name="Brunei",code="BN"}, {name="Bulgaria",code="BG"}, {name="Burkina Faso",code="BF"}, {name="Burundi",code="BI"}, {name="Cambodia",code="KH"}, {name="Cameroon",code="CM"}, {name="Canada",code="CA"}, {name="Cape Verde",code="CV"}, {name="Caribbean Netherlands",code="BQ"}, {name="Cayman Islands",code="KY"}, {name="Central African Republic",code="CF"}, {name="Chad",code="TD"}, {name="Chile",code="CL"}, {name="China",code="CN"}, {name="Christmas Island",code="CX"}, {name="Cocos Islands",code="CC"}, {name="Colombia",code="CO"}, {name="Comoros",code="KM"}, {name="Congo",code="CG"}, {name="Congo, Democratic Republic",code="CD"}, {name="Cook Islands",code="CK"}, {name="Costa Rica",code="CR"}, {name="Croatia",code="HR"}, {name="Cuba",code="CU"}, {name="Curaçao",code="CW"}, {name="Cyprus",code="CY"}, {name="Czech Republic",code="CZ"}, {name="Denmark",code="DK"}, {name="Djibouti",code="DJ"}, {name="Dominica",code="DM"}, {name="Dominican Republic",code="DO"}, {name="East Timor",code="TL"}, {name="Ecuador",code="EC"}, {name="Egypt",code="EG"}, {name="El Salvador",code="SV"}, {name="Equatorial Guinea",code="GQ"}, {name="Eritrea",code="ER"}, {name="Estonia",code="EE"}, {name="Eswatini",code="SZ"}, {name="Ethiopia",code="ET"}, {name="Falkland Islands",code="FK"}, {name="Faroe Islands",code="FO"}, {name="Fiji",code="FJ"}, {name="Finland",code="FI"}, {name="France",code="FR"}, {name="French Guiana",code="GF"}, {name="French Polynesia",code="PF"}, {name="French Southern Territories",code="TF"}, {name="Gabon",code="GA"}, {name="Gambia",code="GM"}, {name="Georgia",code="GE"}, {name="Germany",code="DE"}, {name="Ghana",code="GH"}, {name="Gibraltar",code="GI"}, {name="Greece",code="GR"}, {name="Greenland",code="GL"}, {name="Grenada",code="GD"}, {name="Guadeloupe",code="GP"}, {name="Guam",code="GU"}, {name="Guatemala",code="GT"}, {name="Guernsey",code="GG"}, {name="Guinea",code="GN"}, {name="Guinea-Bissau",code="GW"}, {name="Guyana",code="GY"}, {name="Haiti",code="HT"}, {name="Heard and McDonald Islands",code="HM"}, {name="Honduras",code="HN"}, {name="Hong Kong",code="HK"}, {name="Hungary",code="HU"}, {name="Iceland",code="IS"}, {name="India",code="IN"}, {name="Indonesia",code="ID"}, {name="Iran",code="IR"}, {name="Iraq",code="IQ"}, {name="Ireland",code="IE"}, {name="Isle of Man",code="IM"}, {name="Israel",code="IL"}, {name="Italy",code="IT"}, {name="Ivory Coast",code="CI"}, {name="Jamaica",code="JM"}, {name="Japan",code="JP"}, {name="Jersey",code="JE"}, {name="Jordan",code="JO"}, {name="Kazakhstan",code="KZ"}, {name="Kenya",code="KE"}, {name="Kiribati",code="KI"}, {name="Kosovo",code="XK"}, {name="Kuwait",code="KW"}, {name="Kyrgyzstan",code="KG"}, {name="Laos",code="LA"}, {name="Latvia",code="LV"}, {name="Lebanon",code="LB"}, {name="Lesotho",code="LS"}, {name="Liberia",code="LR"}, {name="Libya",code="LY"}, {name="Liechtenstein",code="LI"}, {name="Lithuania",code="LT"}, {name="Luxembourg",code="LU"}, {name="Macau",code="MO"}, {name="Madagascar",code="MG"}, {name="Malawi",code="MW"}, {name="Malaysia",code="MY"}, {name="Maldives",code="MV"}, {name="Mali",code="ML"}, {name="Malta",code="MT"}, {name="Marshall Islands",code="MH"}, {name="Martinique",code="MQ"}, {name="Mauritania",code="MR"}, {name="Mauritius",code="MU"}, {name="Mayotte",code="YT"}, {name="Mexico",code="MX"}, {name="Micronesia",code="FM"}, {name="Moldova",code="MD"}, {name="Monaco",code="MC"}, {name="Mongolia",code="MN"}, {name="Montenegro",code="ME"}, {name="Montserrat",code="MS"}, {name="Morocco",code="MA"}, {name="Mozambique",code="MZ"}, {name="Myanmar",code="MM"}, {name="Namibia",code="NA"}, {name="Nauru",code="NR"}, {name="Nepal",code="NP"}, {name="Netherlands",code="NL"}, {name="New Caledonia",code="NC"}, {name="New Zealand",code="NZ"}, {name="Nicaragua",code="NI"}, {name="Niger",code="NE"}, {name="Nigeria",code="NG"}, {name="Niue",code="NU"}, {name="Norfolk Island",code="NF"}, {name="North Korea",code="KP"}, {name="North Macedonia",code="MK"}, {name="Northern Mariana Islands",code="MP"}, {name="Norway",code="NO"}, {name="Oman",code="OM"}, {name="Pakistan",code="PK"}, {name="Palau",code="PW"}, {name="Palestine",code="PS"}, {name="Panama",code="PA"}, {name="Papua New Guinea",code="PG"}, {name="Paraguay",code="PY"}, {name="Peru",code="PE"}, {name="Philippines",code="PH"}, {name="Pitcairn Islands",code="PN"}, {name="Poland",code="PL"}, {name="Portugal",code="PT"}, {name="Puerto Rico",code="PR"}, {name="Qatar",code="QA"}, {name="Réunion",code="RE"}, {name="Romania",code="RO"}, {name="Russia",code="RU"}, {name="Rwanda",code="RW"}, {name="Saint Barthélemy",code="BL"}, {name="Saint Helena",code="SH"}, {name="Saint Kitts and Nevis",code="KN"}, {name="Saint Lucia",code="LC"}, {name="Saint Martin",code="MF"}, {name="Saint Pierre and Miquelon",code="PM"}, {name="Saint Vincent and the Grenadines",code="VC"}, {name="Samoa",code="WS"}, {name="San Marino",code="SM"}, {name="São Tomé and Príncipe",code="ST"}, {name="Saudi Arabia",code="SA"}, {name="Senegal",code="SN"}, {name="Serbia",code="RS"}, {name="Seychelles",code="SC"}, {name="Sierra Leone",code="SL"}, {name="Singapore",code="SG"}, {name="Sint Maarten",code="SX"}, {name="Slovakia",code="SK"}, {name="Slovenia",code="SI"}, {name="Solomon Islands",code="SB"}, {name="Somalia",code="SO"}, {name="South Africa",code="ZA"}, {name="South Georgia and the Sandwich Islands",code="GS"}, {name="South Korea",code="KR"}, {name="South Sudan",code="SS"}, {name="Spain",code="ES"}, {name="Sri Lanka",code="LK"}, {name="Sudan",code="SD"}, {name="Suriname",code="SR"}, {name="Svalbard and Jan Mayen",code="SJ"}, {name="Sweden",code="SE"}, {name="Switzerland",code="CH"}, {name="Syria",code="SY"}, {name="Taiwan",code="TW"}, {name="Tajikistan",code="TJ"}, {name="Tanzania",code="TZ"}, {name="Thailand",code="TH"}, {name="Togo",code="TG"}, {name="Tokelau",code="TK"}, {name="Tonga",code="TO"}, {name="Trinidad and Tobago",code="TT"}, {name="Tunisia",code="TN"}, {name="Turkey",code="TR"}, {name="Turkmenistan",code="TM"}, {name="Turks and Caicos Islands",code="TC"}, {name="Tuvalu",code="TV"}, {name="US Minor Outlying Islands",code="UM"}, {name="US Virgin Islands",code="VI"}, {name="Uganda",code="UG"}, {name="Ukraine",code="UA"}, {name="United Arab Emirates",code="AE"}, {name="United Kingdom",code="GB"}, {name="United States",code="US"}, {name="Uruguay",code="UY"}, {name="Uzbekistan",code="UZ"}, {name="Vanuatu",code="VU"}, {name="Vatican City",code="VA"}, {name="Venezuela",code="VE"}, {name="Vietnam",code="VN"}, {name="Wallis and Futuna",code="WF"}, {name="Western Sahara",code="EH"}, {name="Yemen",code="YE"}, {name="Zambia",code="ZM"}, {name="Zimbabwe",code="ZW"}, {name="Åland Islands",code="AX"}
+{name="Pakistan",code="PK"}, {name="Afghanistan",code="AF"}, {name="Albania",code="AL"}, {name="Algeria",code="DZ"}, {name="American Samoa",code="AS"}, {name="Andorra",code="AD"}, {name="Angola",code="AO"}, {name="Anguilla",code="AI"}, {name="Antarctica",code="AQ"}, {name="Antigua and Barbuda",code="AG"}, {name="Argentina",code="AR"}, {name="Armenia",code="AM"}, {name="Aruba",code="AW"}, {name="Australia",code="AU"}, {name="Austria",code="AT"}, {name="Azerbaijan",code="AZ"}, {name="Bahamas",code="BS"}, {name="Bahrain",code="BH"}, {name="Bangladesh",code="BD"}, {name="Barbados",code="BB"}, {name="Belarus",code="BY"}, {name="Belgium",code="BE"}, {name="Belize",code="BZ"}, {name="Benin",code="BJ"}, {name="Bermuda",code="BM"}, {name="Bhutan",code="BT"}, {name="Bolivia",code="BO"}, {name="Bosnia and Herzegovina",code="BA"}, {name="Botswana",code="BW"}, {name="Bouvet Island",code="BV"}, {name="Brazil",code="BR"}, {name="British Indian Ocean Territory",code="IO"}, {name="British Virgin Islands",code="VG"}, {name="Brunei",code="BN"}, {name="Bulgaria",code="BG"}, {name="Burkina Faso",code="BF"}, {name="Burundi",code="BI"}, {name="Cambodia",code="KH"}, {name="Cameroon",code="CM"}, {name="Canada",code="CA"}, {name="Cape Verde",code="CV"}, {name="Caribbean Netherlands",code="BQ"}, {name="Cayman Islands",code="KY"}, {name="Central African Republic",code="CF"}, {name="Chad",code="TD"}, {name="Chile",code="CL"}, {name="China",code="CN"}, {name="Christmas Island",code="CX"}, {name="Cocos Islands",code="CC"}, {name="Colombia",code="CO"}, {name="Comoros",code="KM"}, {name="Congo",code="CG"}, {name="Congo, Democratic Republic",code="CD"}, {name="Cook Islands",code="CK"}, {name="Costa Rica",code="CR"}, {name="Croatia",code="HR"}, {name="Cuba",code="CU"}, {name="Curaçao",code="CW"}, {name="Cyprus",code="CY"}, {name="Czech Republic",code="CZ"}, {name="Denmark",code="DK"}, {name="Djibouti",code="DJ"}, {name="Dominica",code="DM"}, {name="Dominican Republic",code="DO"}, {name="East Timor",code="TL"}, {name="Ecuador",code="EC"}, {name="Egypt",code="EG"}, {name="El Salvador",code="SV"}, {name="Equatorial Guinea",code="GQ"}, {name="Eritrea",code="ER"}, {name="Estonia",code="EE"}, {name="Eswatini",code="SZ"}, {name="Ethiopia",code="ET"}, {name="Falkland Islands",code="FK"}, {name="Faroe Islands",code="FO"}, {name="Fiji",code="FJ"}, {name="Finland",code="FI"}, {name="France",code="FR"}, {name="French Guiana",code="GF"}, {name="French Polynesia",code="PF"}, {name="French Southern Territories",code="TF"}, {name="Gabon",code="GA"}, {name="Gambia",code="GM"}, {name="Georgia",code="GE"}, {name="Germany",code="DE"}, {name="Ghana",code="GH"}, {name="Gibraltar",code="GI"}, {name="Greece",code="GR"}, {name="Greenland",code="GL"}, {name="Grenada",code="GD"}, {name="Guadeloupe",code="GP"}, {name="Guam",code="GU"}, {name="Guatemala",code="GT"}, {name="Guernsey",code="GG"}, {name="Guinea",code="GN"}, {name="Guinea-Bissau",code="GW"}, {name="Guyana",code="GY"}, {name="Haiti",code="HT"}, {name="Heard and McDonald Islands",code="HM"}, {name="Honduras",code="HN"}, {name="Hong Kong",code="HK"}, {name="Hungary",code="HU"}, {name="Iceland",code="IS"}, {name="India",code="IN"}, {name="Indonesia",code="ID"}, {name="Iran",code="IR"}, {name="Iraq",code="IQ"}, {name="Ireland",code="IE"}, {name="Isle of Man",code="IM"}, {name="Israel",code="IL"}, {name="Italy",code="IT"}, {name="Ivory Coast",code="CI"}, {name="Jamaica",code="JM"}, {name="Japan",code="JP"}, {name="Jersey",code="JE"}, {name="Jordan",code="JO"}, {name="Kazakhstan",code="KZ"}, {name="Kenya",code="KE"}, {name="Kiribati",code="KI"}, {name="Kosovo",code="XK"}, {name="Kuwait",code="KW"}, {name="Kyrgyzstan",code="KG"}, {name="Laos",code="LA"}, {name="Latvia",code="LV"}, {name="Lebanon",code="LB"}, {name="Lesotho",code="LS"}, {name="Liberia",code="LR"}, {name="Libya",code="LY"}, {name="Liechtenstein",code="LI"}, {name="Lithuania",code="LT"}, {name="Luxembourg",code="LU"}, {name="Macau",code="MO"}, {name="Madagascar",code="MG"}, {name="Malawi",code="MW"}, {name="Malaysia",code="MY"}, {name="Maldives",code="MV"}, {name="Mali",code="ML"}, {name="Malta",code="MT"}, {name="Marshall Islands",code="MH"}, {name="Martinique",code="MQ"}, {name="Mauritania",code="MR"}, {name="Mauritius",code="MU"}, {name="Mayotte",code="YT"}, {name="Mexico",code="MX"}, {name="Micronesia",code="FM"}, {name="Moldova",code="MD"}, {name="Monaco",code="MC"}, {name="Mongolia",code="MN"}, {name="Montenegro",code="ME"}, {name="Montserrat",code="MS"}, {name="Morocco",code="MA"}, {name="Mozambique",code="MZ"}, {name="Myanmar",code="MM"}, {name="Namibia",code="NA"}, {name="Nauru",code="NR"}, {name="Nepal",code="NP"}, {name="Netherlands",code="NL"}, {name="New Caledonia",code="NC"}, {name="New Zealand",code="NZ"}, {name="Nicaragua",code="NI"}, {name="Niger",code="NE"}, {name="Nigeria",code="NG"}, {name="Niue",code="NU"}, {name="Norfolk Island",code="NF"}, {name="North Korea",code="KP"}, {name="North Macedonia",code="MK"}, {name="Northern Mariana Islands",code="MP"}, {name="Norway",code="NO"}, {name="Oman",code="OM"}, {name="Palau",code="PW"}, {name="Palestine",code="PS"}, {name="Panama",code="PA"}, {name="Papua New Guinea",code="PG"}, {name="Paraguay",code="PY"}, {name="Peru",code="PE"}, {name="Philippines",code="PH"}, {name="Pitcairn Islands",code="PN"}, {name="Poland",code="PL"}, {name="Portugal",code="PT"}, {name="Puerto Rico",code="PR"}, {name="Qatar",code="QA"}, {name="Réunion",code="RE"}, {name="Romania",code="RO"}, {name="Russia",code="RU"}, {name="Rwanda",code="RW"}, {name="Saint Barthélemy",code="BL"}, {name="Saint Helena",code="SH"}, {name="Saint Kitts and Nevis",code="KN"}, {name="Saint Lucia",code="LC"}, {name="Saint Martin",code="MF"}, {name="Saint Pierre and Miquelon",code="PM"}, {name="Saint Vincent and the Grenadines",code="VC"}, {name="Samoa",code="WS"}, {name="San Marino",code="SM"}, {name="São Tomé and Príncipe",code="ST"}, {name="Saudi Arabia",code="SA"}, {name="Senegal",code="SN"}, {name="Serbia",code="RS"}, {name="Seychelles",code="SC"}, {name="Sierra Leone",code="SL"}, {name="Singapore",code="SG"}, {name="Sint Maarten",code="SX"}, {name="Slovakia",code="SK"}, {name="Slovenia",code="SI"}, {name="Solomon Islands",code="SB"}, {name="Somalia",code="SO"}, {name="South Africa",code="ZA"}, {name="South Georgia and the Sandwich Islands",code="GS"}, {name="South Korea",code="KR"}, {name="South Sudan",code="SS"}, {name="Spain",code="ES"}, {name="Sri Lanka",code="LK"}, {name="Sudan",code="SD"}, {name="Suriname",code="SR"}, {name="Svalbard and Jan Mayen",code="SJ"}, {name="Sweden",code="SE"}, {name="Switzerland",code="CH"}, {name="Syria",code="SY"}, {name="Taiwan",code="TW"}, {name="Tajikistan",code="TJ"}, {name="Tanzania",code="TZ"}, {name="Thailand",code="TH"}, {name="Togo",code="TG"}, {name="Tokelau",code="TK"}, {name="Tonga",code="TO"}, {name="Trinidad and Tobago",code="TT"}, {name="Tunisia",code="TN"}, {name="Turkey",code="TR"}, {name="Turkmenistan",code="TM"}, {name="Turks and Caicos Islands",code="TC"}, {name="Tuvalu",code="TV"}, {name="US Minor Outlying Islands",code="UM"}, {name="US Virgin Islands",code="VI"}, {name="Uganda",code="UG"}, {name="Ukraine",code="UA"}, {name="United Arab Emirates",code="AE"}, {name="United Kingdom",code="GB"}, {name="United States",code="US"}, {name="Uruguay",code="UY"}, {name="Uzbekistan",code="UZ"}, {name="Vanuatu",code="VU"}, {name="Vatican City",code="VA"}, {name="Venezuela",code="VE"}, {name="Vietnam",code="VN"}, {name="Wallis and Futuna",code="WF"}, {name="Western Sahara",code="EH"}, {name="Yemen",code="YE"}, {name="Zambia",code="ZM"}, {name="Zimbabwe",code="ZW"}, {name="Åland Islands",code="AX"}, {name="All",code="ALL"}
 }
+
+local function getCountryIndexByCode(code)
+    for i, c in ipairs(countries) do
+        if c.code == code then return i - 1 end
+    end
+    return 0 -- Pakistan is at index 0
+end
+
+-- Always default to Pakistan ("PK")
+local saved_country_code = prefs.getString("saved_country_code", "PK")
+local saved_country_index = getCountryIndexByCode(saved_country_code)
 
 -- ==========================================
 -- Hardcoded Base Channels: FM RADIO
@@ -211,7 +233,7 @@ local base_radio_channels = {
   {n="City FM 89 Pakistan", u="https://radio.cityfm89.com/stream", c="PK"},
   {n="Mast FM 103 Lahore", u="http://110.36.229.158:8000/", c="PK"},
   {n="Radio One FM 91", u="https://cc.vmakerhost.com/proxy/karachi?mp=/stream", c="PK"},
-  
+
   -- INDIA RADIO
   {n="Vividh Bharati", u="http://air.pc.cdn.bitgravity.com/air/live/pbaudio012/playlist.m3u8", c="IN"},
   {n="FM Gold Delhi", u="http://air.pc.cdn.bitgravity.com/air/live/pbaudio214/playlist.m3u8", c="IN"},
@@ -231,42 +253,161 @@ local base_radio_channels = {
   {n="AIR FM Rainbow Bangalore", u="http://air.pc.cdn.bitgravity.com/air/live/pbaudio223/playlist.m3u8", c="IN"},
   {n="AIR FM Gold Chennai", u="http://air.pc.cdn.bitgravity.com/air/live/pbaudio219/playlist.m3u8", c="IN"},
   {n="AIR FM Rainbow Chennai", u="http://air.pc.cdn.bitgravity.com/air/live/pbaudio221/playlist.m3u8", c="IN"}
-}-- ==========================================
--- Hardcoded Base Channels: LIVE TV (Pak, India, Sports)
+}
+
 -- ==========================================
-local base_tv_channels = {
-  -- Pakistan TV (News)
-  {n="92 News HD", u="http://92news.vdn.dstreamone.net/92newshd/92hd/playlist.m3u8", c="PK", cat="News"},
-  {n="ABN News", u="https://vodzong.mjunoon.tv:8087/streamtest/ABN-161/playlist.m3u8", c="PK", cat="News"},
-  {n="Dunya News", u="https://intl.dunyanews.tv/livehd/ngrp:dunyalivehd_2_all/playlist.m3u8", c="PK", cat="News"},
-  {n="KTN News", u="https://vodzong.mjunoon.tv:8087/streamtest/KTNNews-151/playlist.m3u8", c="PK", cat="News"},
-  {n="M News", u="https://cdn.rabta.stream/M-News/index.m3u8", c="PK", cat="News"},
-  {n="Neo News", u="https://vodzong.mjunoon.tv:8087/streamtest/Neo-110/playlist.m3u8", c="PK", cat="News"},
-  {n="News One", u="https://vodzong.mjunoon.tv:8087/streamtest/NEWS1-128/playlist.m3u8", c="PK", cat="News"},
-  {n="Such TV", u="https://video.primexsports.com/suchnews/live/playlist.m3u8", c="PK", cat="News"},
-  
-  -- Pakistan TV (Entertainment)
-  {n="A-Plus TV", u="http://103.86.135.164:9981/stream/channelid/1522598263?ticket=8F210F02E7EF3471D45EFD9B293E0E07CE3532BF&profile=pass", c="PK", cat="Entertainment"},
-  {n="Aaj Entertainment", u="https://ml-pull-dvc-myco.io:2096/AAJ_ENTERTAINMENT/index.m3u8", c="PK", cat="Entertainment"},
-  {n="BS Film", u="https://lbgo.bozztv.com/ssh101/ssh101/bsfilm/playlist.m3u8", c="PK", cat="Entertainment"},
-  {n="Bol Entertainment", u="https://ml-pull-dvc-myco.io:2096/BOL_ENTERTAINMENT/index.m3u8", c="PK", cat="Entertainment"},
-  {n="Discover Pakistan", u="https://livecdn.live247stream.com/discoverpakistan/web/playlist.m3u8", c="PK", cat="Entertainment"},
-  {n="Express Entertainment", u="https://ml-pull-dvc-myco.io:2096/EXPRESS_ENTERTAINMENT/index.m3u8", c="PK", cat="Entertainment"},
-  {n="Filmax", u="https://s3.ideationtec.live/Filmax/Filmax.m3u8", c="PK", cat="Entertainment"},
-  {n="Minimax", u="https://vodzong.mjunoon.tv:8087/streamtest/disckids-157-1/playlist.m3u8", c="PK", cat="Entertainment"},
-  {n="aurLife HD", u="http://124.109.47.101/hls/stream1.m3u8", c="PK", cat="Entertainment"},
-  
-  -- Pakistan TV (Islamic)
-  {n="Madani Channel English", u="https://streaming.madanichannel.tv/static/streaming-playlists/hls/c6a600b0-82cb-454a-8953-2bb2bb372edc/master.m3u8", c="PK", cat="Islamic"},
-  {n="Madani Channel Urdu", u="https://streaming.madanichannel.tv/static/streaming-playlists/hls/b9790f10-cb0d-4e30-82bf-84a756234e58/master.m3u8", c="PK", cat="Islamic"},
-  
-  -- Pakistan TV (Other)
-  {n="Fazal TV", u="http://cdn9.live247stream.com/punjabitvcanada/tv/playlist.m3u8", c="PK", cat="Other"},
-  {n="God Stands TV (Urdu)", u="https://online.godstands.tv:5443/WebRTCApp/streams/UrduStreaming.m3u8", c="PK", cat="Other"},
-  {n="Grace Network", u="https://livecdn.live247stream.com/grace/tv/playlist.m3u8", c="PK", cat="Other"},
-  {n="Isaac TV", u="https://livecdn.live247stream.com/isaac/tv/playlist.m3u8", c="PK", cat="Other"},
-  
-  -- India TV (News & Entertainment)
+-- ALL PAKISTAN TV CHANNELS (Big & Small, Popularity Sorted, Zero Duplicates)
+-- News & Islamic -> 24/7 Live Only (allow_latest = false)
+-- Entertainment, Sports, Music, Other -> Live First, Auto Latest Episode if Offline (allow_latest = true)
+-- Shown ONLY when Pakistan ("PK") is selected
+-- ==========================================
+local pakistan_all_tv_channels = {
+  -- NEWS (24/7 Live, Popular National -> City -> Regional)
+  {n="ARY News", cat="News", latest=false},
+  {n="Geo News", cat="News", latest=false},
+  {n="Dunya News", cat="News", latest=false},
+  {n="Samaa TV", cat="News", latest=false},
+  {n="Express News", cat="News", latest=false},
+  {n="92 News HD", cat="News", latest=false},
+  {n="Bol News", cat="News", latest=false},
+  {n="Hum News", cat="News", latest=false},
+  {n="GNN", cat="News", latest=false},
+  {n="Aaj News", cat="News", latest=false},
+  {n="Dawn News", cat="News", latest=false},
+  {n="24 News HD", cat="News", latest=false},
+  {n="Public News", cat="News", latest=false},
+  {n="Neo News", cat="News", latest=false},
+  {n="Abb Takk News", cat="News", latest=false},
+  {n="Suno News HD", cat="News", latest=false},
+  {n="PTV News", cat="News", latest=false},
+  {n="PTV World", cat="News", latest=false},
+  {n="ABN News", cat="News", latest=false},
+  {n="News One", cat="News", latest=false},
+  {n="Aik News", cat="News", latest=false},
+  {n="365 News", cat="News", latest=false},
+  {n="Such TV", cat="News", latest=false},
+  {n="Capital TV", cat="News", latest=false},
+  {n="7 News", cat="News", latest=false},
+  {n="Channel 5 Pakistan", cat="News", latest=false},
+  {n="Din News", cat="News", latest=false},
+  {n="Royal News", cat="News", latest=false},
+  {n="Discover Pakistan", cat="News", latest=true},
+  {n="Metro One News", cat="News", latest=false},
+  {n="Business Plus", cat="News", latest=false},
+  {n="Lahore News", cat="News", latest=false},
+  {n="City 42", cat="News", latest=false},
+  {n="City 21", cat="News", latest=false},
+  {n="City 41", cat="News", latest=false},
+  {n="Apna News", cat="News", latest=false},
+  {n="GTV News", cat="News", latest=false},
+  {n="Rohi TV", cat="News", latest=false},
+  {n="K21 News", cat="News", latest=false},
+  {n="Roze News", cat="News", latest=false},
+  {n="Kohenoor News", cat="News", latest=false},
+  {n="Pakistan Times TV", cat="News", latest=false},
+  {n="Radio Pakistan", cat="News", latest=false},
+  {n="Khyber News", cat="News", latest=false},
+  {n="KTN News", cat="News", latest=false},
+  {n="Sindh TV News", cat="News", latest=false},
+  {n="VSH News", cat="News", latest=false},
+
+  -- ENTERTAINMENT (Live First -> Auto Latest Full Episode if Not Live)
+  {n="ARY Digital", cat="Entertainment", latest=true},
+  {n="Geo Entertainment", cat="Entertainment", latest=true},
+  {n="Hum TV", cat="Entertainment", latest=true},
+  {n="Green Entertainment", cat="Entertainment", latest=true},
+  {n="Geo Kahani", cat="Entertainment", latest=true},
+  {n="Express Entertainment", cat="Entertainment", latest=true},
+  {n="PTV Home", cat="Entertainment", latest=true},
+  {n="ARY Zindagi", cat="Entertainment", latest=true},
+  {n="Hum Sitaray", cat="Entertainment", latest=true},
+  {n="Hum Kahani", cat="Entertainment", latest=true},
+  {n="Bol Entertainment", cat="Entertainment", latest=true},
+  {n="Aaj Entertainment", cat="Entertainment", latest=true},
+  {n="Geo Tez", cat="Entertainment", latest=true},
+  {n="Aur Life HD", cat="Entertainment", latest=true},
+  {n="LTN Family", cat="Entertainment", latest=true},
+  {n="PTV National", cat="Entertainment", latest=true},
+  {n="PTV Global", cat="Entertainment", latest=true},
+  {n="TV One Pakistan", cat="Entertainment", latest=true},
+  {n="Aan TV", cat="Entertainment", latest=true},
+  {n="Play Entertainment", cat="Entertainment", latest=true},
+  {n="See TV", cat="Entertainment", latest=true},
+  {n="A Plus TV", cat="Entertainment", latest=true},
+  {n="ATV Pakistan", cat="Entertainment", latest=true},
+  {n="Filmazia", cat="Entertainment", latest=true},
+  {n="Filmax", cat="Entertainment", latest=true},
+  {n="Urdu 1", cat="Entertainment", latest=true},
+  {n="KTN Entertainment", cat="Entertainment", latest=true},
+
+  -- SPORTS (Live First -> Auto Latest Highlights/Stream if Not Live)
+  {n="PTV Sports", cat="Sports", latest=true},
+  {n="A Sports", cat="Sports", latest=true},
+  {n="Geo Super", cat="Sports", latest=true},
+  {n="Ten Sports Pakistan", cat="Sports", latest=true},
+  {n="Fast Sports", cat="Sports", latest=true},
+  {n="Sports Central", cat="Sports", latest=true},
+  {n="PCB Live", cat="Sports", latest=true},
+  {n="PSL Live", cat="Sports", latest=true},
+  {n="PTV Sports Cricket", cat="Sports", latest=true},
+  {n="ICC", cat="Sports", latest=true},
+
+  -- ISLAMIC (24/7 Live)
+  {n="Makkah Live", cat="Islamic", latest=false},
+  {n="Madina Live", cat="Islamic", latest=false},
+  {n="ARY Qtv", cat="Islamic", latest=false},
+  {n="Madani Channel", cat="Islamic", latest=false},
+  {n="Paigham TV", cat="Islamic", latest=false},
+  {n="Peace TV Urdu", cat="Islamic", latest=false},
+  {n="Takbeer TV", cat="Islamic", latest=false},
+  {n="Haq TV", cat="Islamic", latest=false},
+  {n="Hidayat TV", cat="Islamic", latest=false},
+  {n="Hadi TV", cat="Islamic", latest=false},
+  {n="Labbaik TV", cat="Islamic", latest=false},
+  {n="Noor TV Pakistan", cat="Islamic", latest=false},
+  {n="Ahlebait TV", cat="Islamic", latest=false},
+
+  -- MUSIC (Live First -> Auto Latest Video)
+  {n="ARY Musik", cat="Music", latest=true},
+  {n="8XM", cat="Music", latest=true},
+  {n="Jalwa TV", cat="Music", latest=true},
+
+  -- OTHER (Cooking, Kids, Education, Regional — Live First -> Auto Latest Video)
+  {n="Masala TV", cat="Other", latest=true},
+  {n="Hum Masala", cat="Other", latest=true},
+  {n="Zaiqa TV", cat="Other", latest=true},
+  {n="ARY Zauq", cat="Other", latest=true},
+  {n="ARY Nick", cat="Other", latest=true},
+  {n="Cartoon Network Pakistan", cat="Other", latest=true},
+  {n="PTV Teleschool", cat="Other", latest=true},
+  {n="Virtual University TV", cat="Other", latest=true},
+  {n="Knowledge TV Pakistan", cat="Other", latest=true},
+  {n="Taleem TV", cat="Other", latest=true},
+  {n="AVT Khyber", cat="Other", latest=true},
+  {n="Mashriq TV", cat="Other", latest=true},
+  {n="Hum Pashto 1", cat="Other", latest=true},
+  {n="Khyber Middle East", cat="Other", latest=true},
+  {n="Lehran TV", cat="Other", latest=true},
+  {n="PTV Pashto", cat="Other", latest=true},
+  {n="Sindh TV", cat="Other", latest=true},
+  {n="Awaz TV", cat="Other", latest=true},
+  {n="Kawish TV", cat="Other", latest=true},
+  {n="Mehran TV", cat="Other", latest=true},
+  {n="Dharti TV", cat="Other", latest=true},
+  {n="Kashish TV", cat="Other", latest=true},
+  {n="Apna Channel", cat="Other", latest=true},
+  {n="Punjab TV", cat="Other", latest=true},
+  {n="Waseb TV", cat="Other", latest=true},
+  {n="Kay2 TV", cat="Other", latest=true},
+  {n="PTV Punjabi", cat="Other", latest=true},
+  {n="PTV Bolan", cat="Other", latest=true},
+  {n="Balochistan TV", cat="Other", latest=true},
+  {n="AJK TV", cat="Other", latest=true},
+  {n="Kashmir TV", cat="Other", latest=true}
+}
+
+-- Non-Pakistan Base TV Channels (India & Global Sports)
+local base_other_tv_channels = {
   {n="Aaj Tak", u="https://feeds.intoday.in/aajtak/api/aajtakhd/master.m3u8", c="IN", cat="News"},
   {n="ABP News", u="https://d1rc86nwwc9fag.cloudfront.net/vglive-sk-472500/abpnews/master.m3u8", c="IN", cat="News"},
   {n="Zee News", u="https://dknttpxmr0dwf.cloudfront.net/index_57.m3u8", c="IN", cat="News"},
@@ -278,11 +419,6 @@ local base_tv_channels = {
   {n="StarPlus", u="https://trs1.aynaott.com/starplushd/index.m3u8", c="IN", cat="Entertainment"},
   {n="Sony Entertainment", u="http://stb-air.wasmer.app/play.php?id=LIVETV_LIVETVCHANNEL_SET_HD&pass=krish-ka&uid=gana-sunega", c="IN", cat="Entertainment"},
   {n="MTV India", u="https://mtv-live.amagi.tv/playlist.m3u8", c="IN", cat="Music"},
-
-  -- Sports TV (Available in ALL)
-  {n="PTV Sports", u="https://tvsen7.aynascope.net/Sports1/index.m3u8", c="ALL", cat="Sports"},
-  {n="PK Sports", u="https://lbgo.bozztv.com/ssh101/ssh101/pksportshd/playlist.m3u8", c="ALL", cat="Sports"},
-  {n="M Sports", u="https://cdn.rabta.stream/M-Sports/index.m3u8", c="ALL", cat="Sports"},
   {n="Cricket Gold", u="https://streams2.sofast.tv/ptnr-yupptv/title-cricketgold/v1/master/611d79b11b77e2f571934fd80ca1413453772ac7/b2048bb8-1686-4432-aa50-647245383e0c/manifest.m3u8", c="ALL", cat="Sports"},
   {n="Willow", u="http://tvsen5.aynascope.net/willowhd/index.m3u8", c="ALL", cat="Sports"},
   {n="Star Sports Select 1", u="http://tvsen7.aynascope.net/sspts1/index.m3u8", c="ALL", cat="Sports"},
@@ -319,124 +455,499 @@ end
 loadFavorites()
 
 -- ==========================================
--- Categorize API Data (Radio + TV)
+-- M3U Playlist Parser (For International Countries)
 -- ==========================================
+local function parseM3U(content)
+    local items = {}
+    if not content or content == "" then return items end
+    local currentName = nil
+    local currentGroup = "Other"
+
+    for rawLine in string.gmatch(content, "[^\r\n]+") do
+        local line = rawLine:gsub("^%s+", ""):gsub("%s+$", "")
+        if line ~= "" then
+            if string.sub(line, 1, 7) == "#EXTINF" then
+                currentGroup = line:match('group%-title="([^"]*)"') or "Other"
+                local name = line:match(",%s*(.+)$") or "Unknown"
+                name = name:gsub("%s*%b()", ""):gsub("%s*%b[]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                currentName = name
+            elseif string.sub(line, 1, 1) ~= "#" then
+                if currentName and currentName ~= "" and (string.find(line, "^http://") or string.find(line, "^https://")) then
+                    table.insert(items, {n = currentName, u = line, cat = currentGroup})
+                end
+                currentName = nil
+                currentGroup = "Other"
+            end
+        end
+    end
+    return items
+end
+
+-- ==========================================
+-- Categorize Data (Radio + TV, Zero Duplicates)
+-- ==========================================
+local function normalizeName(name)
+    return string.lower(name or ""):gsub("[^%w]", "")
+end
+
 local function categorizeRadioChannels(api_data, country_code)
     list_fm = {} list_radio = {} list_islami_radio = {}
     local unique_urls = {}
+    local unique_names = {}
 
     local function addChannel(name, url, code)
-        if url == nil or url == "" or unique_urls[url] then return end
+        if not name or name == "" or not url or url == "" then return end
+        local nkey = normalizeName(name)
+        if unique_urls[url] or unique_names[nkey] then return end
         unique_urls[url] = true
+        unique_names[nkey] = true
+
         local lname = string.lower(name)
         local ch = {n = name, u = url, c = code, type = "RADIO"}
-        
         if string.find(lname, "islam") or string.find(lname, "quran") or string.find(lname, "makkah") or string.find(lname, "madinah") or string.find(lname, "tilawat") then
             table.insert(list_islami_radio, ch)
-        elseif string.find(lname, "fm ") or string.find(lname, " fm") or string.find(lname, "fm") then
+        elseif string.find(lname, "fm") then
             table.insert(list_fm, ch)
         else
-            table.insert(list_radio, ch) 
+            table.insert(list_radio, ch)
         end
     end
 
     for _, ch in ipairs(base_radio_channels) do
-        if ch.c == country_code or country_code == "ALL" then addChannel(ch.n, ch.u, ch.c) end
+        if ch.c == country_code or country_code == "ALL" then
+            addChannel(ch.n, ch.u, ch.c)
+        end
     end
-    
+
     if api_data and type(api_data) == "table" then
-        for i=1, #api_data do addChannel(api_data[i].name or "Unknown", api_data[i].url_resolved or api_data[i].url or "", country_code) end
+        for i = 1, #api_data do
+            addChannel(api_data[i].name or "Unknown", api_data[i].url_resolved or api_data[i].url or "", country_code)
+        end
     end
     total_country_channels = #list_fm + #list_radio + #list_islami_radio
 end
 
-local function categorizeTVChannels(api_data, country_code)
-    list_tv_news = {} list_tv_ent = {} list_tv_islamic = {} list_tv_music = {} list_tv_sports = {} list_tv_other = {}
+local function categorizeTVChannels(m3u_items, country_code)
+    list_tv_news = {} list_tv_ent = {} list_tv_islamic = {}
+    list_tv_music = {} list_tv_sports = {} list_tv_other = {}
+    local unique_names = {}
     local unique_urls = {}
 
-    local function addChannel(name, url, code, cat)
-        if url == nil or url == "" or unique_urls[url] then return end
+    local function insertTV(name, url, code, cat, playType, allowLatest)
+        if not name or name == "" or not url or url == "" then return end
+        local nkey = normalizeName(name)
+        if unique_names[nkey] or unique_urls[url] then return end
+        unique_names[nkey] = true
         unique_urls[url] = true
-        
-        local lname = string.lower(name)
-        local ccat = string.lower(cat or "")
-        local ch = {n = name, u = url, c = code, type = "TV"}
-        
-        if ccat == "news" or string.find(lname, "news") then table.insert(list_tv_news, ch)
-        elseif ccat == "entertainment" or ccat == "movies" or string.find(lname, "tv") or string.find(lname, "cinema") then table.insert(list_tv_ent, ch)
-        elseif ccat == "music" or string.find(lname, "music") then table.insert(list_tv_music, ch)
-        elseif ccat == "sports" or string.find(lname, "sport") or string.find(lname, "cricket") then table.insert(list_tv_sports, ch)
-        elseif ccat == "islamic" or string.find(lname, "islam") or string.find(lname, "madani") or string.find(lname, "quran") then table.insert(list_tv_islamic, ch)
-        else table.insert(list_tv_other, ch) end
-    end
 
-    for _, ch in ipairs(base_tv_channels) do
-        if ch.c == country_code or ch.c == "ALL" then addChannel(ch.n, ch.u, ch.c, ch.cat) end
-    end
-    
-    if api_data and type(api_data) == "table" then
-        for i=1, #api_data do 
-            local cat = (api_data[i].categories and #api_data[i].categories > 0) and api_data[i].categories[1] or "Other"
-            addChannel(api_data[i].name or "Unknown", api_data[i].url or "", country_code, cat) 
+        local ch = {n = name, u = url, c = code, type = playType, allow_latest = allowLatest}
+        local ccat = string.lower(cat or "other")
+        local lname = string.lower(name)
+
+        if ccat == "news" or string.find(ccat, "news") then
+            table.insert(list_tv_news, ch)
+        elseif ccat == "entertainment" or string.find(ccat, "ent") or string.find(ccat, "movie") or string.find(ccat, "drama") or string.find(ccat, "series") then
+            table.insert(list_tv_ent, ch)
+        elseif ccat == "sports" or string.find(ccat, "sport") or string.find(lname, "sport") or string.find(lname, "cricket") or string.find(lname, "psl") or string.find(lname, "pcb") then
+            table.insert(list_tv_sports, ch)
+        elseif ccat == "islamic" or string.find(ccat, "islam") or string.find(ccat, "relig") then
+            table.insert(list_tv_islamic, ch)
+        elseif ccat == "music" or string.find(ccat, "music") then
+            table.insert(list_tv_music, ch)
+        else
+            table.insert(list_tv_other, ch)
         end
     end
+
+    if country_code == "PK" then
+        for _, ch in ipairs(pakistan_all_tv_channels) do
+            insertTV(ch.n, "yt://" .. ch.n, "PK", ch.cat, "YT_TV", ch.latest)
+        end
+    else
+        -- Non-Pakistan countries: Pakistan channels completely hidden
+        for _, ch in ipairs(base_other_tv_channels) do
+            if ch.c == country_code or country_code == "ALL" or ch.c == "ALL" then
+                insertTV(ch.n, ch.u, ch.c, ch.cat, "TV", false)
+            end
+        end
+        if m3u_items and type(m3u_items) == "table" then
+            for _, ch in ipairs(m3u_items) do
+                insertTV(ch.n, ch.u, country_code, ch.cat, "TV", false)
+            end
+        end
+    end
+
     total_country_channels = #list_tv_news + #list_tv_ent + #list_tv_islamic + #list_tv_music + #list_tv_sports + #list_tv_other
-end-- ==========================================
--- Universal Player (Radio + TV) with 15s Timeout & TTS
+end
+
 -- ==========================================
-local views = {} 
+-- Strict Exact-Channel YouTube Resolver (Live First -> Optional Latest Episode)
+-- Blocks Indian channels & mismatched channels
+-- ==========================================
+local blocked_indian_keywords = {
+    "aaj tak", "abp news", "zee news", "republic bharat", "republic tv",
+    "india tv", "indiatv", "ndtv", "news18", "times now", "tv9 bharatvarsh",
+    "dd news", "wion", "bharat samachar", "news24", "news nation", "zee hindustan",
+    "good news today", "sansad tv", "abp ananda", "abp majha", "zee 24 taas"
+}
+
+local function isExactChannelMatch(channelName, candidateText)
+    if not candidateText or candidateText == "" then return false end
+    local text = string.lower(candidateText)
+
+    for _, bad in ipairs(blocked_indian_keywords) do
+        if string.find(text, bad, 1, true) then
+            return false
+        end
+    end
+
+    local ignoreWords = {
+        hd=true, live=true, tv=true, pakistan=true, channel=true, official=true
+    }
+    local tokens = {}
+    for w in string.gmatch(string.lower(channelName), "[%w]+") do
+        if not ignoreWords[w] then
+            table.insert(tokens, w)
+        end
+    end
+    if #tokens == 0 then
+        for w in string.gmatch(string.lower(channelName), "[%w]+") do
+            table.insert(tokens, w)
+        end
+    end
+
+    for _, tok in ipairs(tokens) do
+        if not string.find(text, tok, 1, true) then
+            return false
+        end
+    end
+    return true
+end
+
+local function fetchYouTubeSearchHtml(searchUrl)
+    local conn = URL(searchUrl).openConnection()
+    conn.setConnectTimeout(12000)
+    conn.setReadTimeout(15000)
+    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+    local reader = BufferedReader(InputStreamReader(conn.getInputStream(), "UTF-8"))
+    local parts = {}
+    local line = reader.readLine()
+    while line do
+        parts[#parts + 1] = line
+        line = reader.readLine()
+    end
+    reader.close()
+    return table.concat(parts, "\n")
+end
+
+local function scanHtmlForExactVideo(html, channelName)
+    local pos = 1
+    local checked = 0
+    while checked < 20 do
+        local s, e = html:find('"videoRenderer":%{"videoId":"', pos)
+        if not s then break end
+        checked = checked + 1
+        local vid = html:sub(e + 1, e + 11)
+        local snippet = html:sub(s, math.min(#html, s + 2800))
+
+        local title = snippet:match('"title":%{"runs":%[%{"text":"([^"]+)"') or ""
+        local owner = snippet:match('"ownerText":%{"runs":%[%{"text":"([^"]+)"')
+                   or snippet:match('"longBylineText":%{"runs":%[%{"text":"([^"]+)"') or ""
+        local combined = title .. " " .. owner
+
+        if vid and #vid == 11 and vid:match("^[%w_%-]+$") then
+            if isExactChannelMatch(channelName, combined) then
+                return vid
+            end
+        end
+        pos = e + 12
+    end
+    return nil
+end
+
+local function findYouTubeStreamOrLatest(channelName, allowLatest, reqId, callback)
+    Thread(Runnable{
+        run = function()
+            local status = "NETERROR"
+            local foundId = nil
+            local mode = "LIVE" -- "LIVE" or "LATEST"
+
+            local ok = pcall(function()
+                -- Step 1: Check LIVE stream first
+                local qLive = URLEncoder.encode(channelName .. " live", "UTF-8")
+                local liveUrl = "https://www.youtube.com/results?search_query=" .. qLive .. "&sp=EgJAAQ%3D%3D"
+                local liveHtml = fetchYouTubeSearchHtml(liveUrl)
+                local liveVid = scanHtmlForExactVideo(liveHtml, channelName)
+
+                if liveVid then
+                    status = "OK"
+                    foundId = liveVid
+                    mode = "LIVE"
+                    return
+                end
+
+                -- Step 2: If not live and allowLatest is true -> fetch Latest Uploaded Episode/Video
+                if allowLatest then
+                    local qLatest = URLEncoder.encode(channelName .. " full episode", "UTF-8")
+                    -- sp=CAI%3D sorts by Upload Date (Newest First)
+                    local latestUrl = "https://www.youtube.com/results?search_query=" .. qLatest .. "&sp=CAI%3D"
+                    local latestHtml = fetchYouTubeSearchHtml(latestUrl)
+                    local latestVid = scanHtmlForExactVideo(latestHtml, channelName)
+
+                    if not latestVid then
+                        local qLatest2 = URLEncoder.encode(channelName, "UTF-8")
+                        local latestUrl2 = "https://www.youtube.com/results?search_query=" .. qLatest2 .. "&sp=CAI%3D"
+                        local latestHtml2 = fetchYouTubeSearchHtml(latestUrl2)
+                        latestVid = scanHtmlForExactVideo(latestHtml2, channelName)
+                    end
+
+                    if latestVid then
+                        status = "OK"
+                        foundId = latestVid
+                        mode = "LATEST"
+                        return
+                    end
+                end
+
+                status = "NOTFOUND"
+            end)
+
+            if not ok then
+                status = "NETERROR"
+            end
+
+            mainHandler.post(Runnable{
+                run = function()
+                    if reqId == playRequestNo then
+                        callback(status, foundId, mode)
+                    end
+                end
+            })
+        end
+    }).start()
+end
+
+-- ==========================================
+-- Universal Player (Radio + VideoView + Silent Event-Based WebView)
+-- 1-Minute (60s) Timeout Auto-Next for BOTH Radio and TV
+-- ==========================================
+local views = {}
 local channelAdapter = nil
 
+local function stopAllMedia()
+    playRequestNo = playRequestNo + 1
+    isPlaying = false
+    active_tv_backend = ""
+    if playRunnable then mainHandler.removeCallbacks(playRunnable) playRunnable = nil end
+    if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
+
+    pcall(function() radio_player.stop() radio_player.reset() end)
+    pcall(function()
+        if tv_video_view then
+            tv_video_view.stopPlayback()
+            tv_video_view.setVisibility(View.GONE)
+        end
+    end)
+    pcall(function()
+        if tv_web_view then
+            pcall(function()
+                tv_web_view.evaluateJavascript("window.__userPaused=true; if(window.__ytBinder){clearInterval(window.__ytBinder);}", nil)
+            end)
+            tv_web_view.stopLoading()
+            tv_web_view.loadUrl("about:blank")
+            tv_web_view.onPause()
+            tv_web_view.setVisibility(View.GONE)
+        end
+    end)
+end
+
 local function updatePlayerUI(station, status)
-    if not station then return end 
-    if views.tv_player_status then views.tv_player_status.setText(status or "Playing: " .. station.n) end
-    if views.btn_play_pause then views.btn_play_pause.setText(isPlaying and "Pause" or "Play") end
+    if not station then return end
+    if views.tv_player_status then
+        views.tv_player_status.setText(status or ("Playing: " .. station.n))
+    end
+    if views.btn_play_pause then
+        views.btn_play_pause.setText(isPlaying and "Pause" or "Play")
+    end
     if views.btn_fav then
-        local isFav, _ = isFavorite(station.u, station.type)
+        local favType = (station.type == "RADIO") and "RADIO" or "TV"
+        local isFav, _ = isFavorite(station.u, favType)
         views.btn_fav.setText(isFav and "Remove from Favorite" or "Add to Favorite")
     end
 end
 
-local function playStation(index, channel_list)
-    if not channel_list or #channel_list == 0 then 
-        tts("List khali hai.") 
-        return 
+local function applyWebViewVideoMode()
+    if not tv_web_view then return end
+    local videoMode = prefs.getString("video_display_mode", "ON")
+    if videoMode == "OFF" then
+        tv_web_view.setVisibility(View.VISIBLE)
+        tv_web_view.setAlpha(0.0)
+    else
+        tv_web_view.setVisibility(View.VISIBLE)
+        tv_web_view.setAlpha(1.0)
+    end
+end
+
+local playStation -- forward declaration
+
+local function startOneMinuteTimeout(station, channel_list, myReq)
+    if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) end
+    timeoutRunnable = Runnable{
+        run = function()
+            if myReq ~= playRequestNo then return end
+            if not isPlaying then
+                tts(station.n .. " 1 minute mein play nahi hua, agla channel chala raha hoon")
+                if channel_list and #channel_list > 1 then
+                    local nextIdx = current_station_index + 1
+                    if nextIdx > #channel_list then nextIdx = 1 end
+                    playStation(nextIdx, channel_list)
+                else
+                    stopAllMedia()
+                    updatePlayerUI(station, "Status: " .. station.n .. " ka stream load nahi ho saka")
+                end
+            end
+        end
+    }
+    mainHandler.postDelayed(timeoutRunnable, PLAY_TIMEOUT_MS)
+end
+
+local JS_SILENT_VIDEO_HOOK = [=[
+(function(){
+  window.__userPaused = false;
+  if (window.__ytBinder) { clearInterval(window.__ytBinder); }
+
+  function attachVideo(v) {
+    if (!v || v.__silentHooked) return;
+    v.__silentHooked = true;
+    v.muted = false;
+    v.volume = 1.0;
+    if (v.paused) { v.play().catch(function(){}); }
+
+    v.addEventListener('pause', function() {
+      if (!window.__userPaused) {
+        setTimeout(function() {
+          if (!window.__userPaused && v.paused) {
+            v.muted = false;
+            v.volume = 1.0;
+            v.play().catch(function(){});
+          }
+        }, 400);
+      }
+    });
+
+    v.addEventListener('volumechange', function() {
+      if (!window.__userPaused && (v.muted || v.volume < 1)) {
+        v.muted = false;
+        v.volume = 1.0;
+      }
+    });
+  }
+
+  var tries = 0;
+  window.__ytBinder = setInterval(function() {
+    tries++;
+    var v = document.querySelector('video');
+    if (v) {
+      attachVideo(v);
+      if (!v.paused && !v.muted) {
+        clearInterval(window.__ytBinder);
+        window.__ytBinder = null;
+      }
+    }
+    if (tries >= 15) {
+      clearInterval(window.__ytBinder);
+      window.__ytBinder = null;
+    }
+  }, 500);
+})();
+]=]
+
+local function loadYouTubeVideoInWebView(station, videoId, mode, myReq)
+    pcall(function()
+        if not tv_web_view then return end
+        active_tv_backend = "WEBVIEW"
+        if tv_video_view then
+            tv_video_view.stopPlayback()
+            tv_video_view.setVisibility(View.GONE)
+        end
+        applyWebViewVideoMode()
+        tv_web_view.onResume()
+        tv_web_view.setWebViewClient(luajava.override(WebViewClient, {
+            shouldOverrideUrlLoading = function(super, view, reqOrUrl)
+                local uStr = ""
+                pcall(function()
+                    if type(reqOrUrl) == "string" then
+                        uStr = reqOrUrl
+                    else
+                        uStr = reqOrUrl.getUrl().toString()
+                    end
+                end)
+                if string.find(uStr, "^intent:") or string.find(uStr, "^vnd%.youtube:") then
+                    return true
+                end
+                return false
+            end,
+            onPageFinished = function(super, view, url)
+                if myReq ~= playRequestNo then return end
+                if url and url ~= "about:blank" and string.find(url, "youtube%.com/watch") then
+                    if not isPlaying then
+                        isPlaying = true
+                        if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
+                        if mode == "LATEST" then
+                            updatePlayerUI(station, "Latest Episode: " .. station.n)
+                            tts(station.n .. " is waqt live nahi hai, latest episode play ho raha hai")
+                        else
+                            updatePlayerUI(station, "Live: " .. station.n)
+                            tts(station.n .. " live play ho gaya hai")
+                        end
+                    end
+                    pcall(function()
+                        view.evaluateJavascript(JS_SILENT_VIDEO_HOOK, nil)
+                    end)
+                end
+            end
+        }))
+        updatePlayerUI(station, "Status: Starting " .. station.n .. "...")
+        tv_web_view.loadUrl("https://m.youtube.com/watch?v=" .. videoId .. "&autoplay=1")
+    end)
+end
+
+playStation = function(index, channel_list)
+    if not channel_list or #channel_list == 0 then
+        tts("Channel list khali hai.")
+        return
     end
     if index > #channel_list then index = 1 end
     if index < 1 then index = #channel_list end
-    
+
+    stopAllMedia()
+
     current_station_index = index
     local station = channel_list[index]
-    current_play_type = station.type
-    
-    -- Stop existing streams
-    pcall(function() radio_player.stop() radio_player.reset() end)
-    pcall(function() 
-        if tv_video_view then 
-            tv_video_view.stopPlayback() 
-            tv_video_view.setVisibility(View.GONE) 
-        end 
-    end)
-    
-    isPlaying = false
-    updatePlayerUI(station, "Status: Starting " .. station.n .. "...")
+    current_station_mode = station.type
+    local myReq = playRequestNo
+
+    updatePlayerUI(station, "Status: " .. station.n .. " load ho raha hai...")
     tts(station.n .. " load ho raha hai")
-    
-    if playRunnable then mainHandler.removeCallbacks(playRunnable) end
-    if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) end
-    
-    -- 1 SECOND DELAY FOR FAST PLAY
+
+    -- 1-minute (60 second) timeout for BOTH Radio and TV
+    startOneMinuteTimeout(station, channel_list, myReq)
+
     playRunnable = Runnable{
         run = function()
-            pcall(function()
-                if station.type == "RADIO" then
+            if myReq ~= playRequestNo then return end
+
+            if station.type == "RADIO" then
+                pcall(function()
                     radio_player.setAudioStreamType(AudioManager.STREAM_MUSIC)
                     radio_player.setDataSource(station.u)
                     radio_player.prepareAsync()
                     updatePlayerUI(station, "Status: Buffering " .. station.n .. "...")
-                    
+
                     radio_player.setOnPreparedListener(MediaPlayer.OnPreparedListener{
                         onPrepared = function(mp)
+                            if myReq ~= playRequestNo then return end
                             mp.start()
                             isPlaying = true
                             if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
@@ -446,76 +957,65 @@ local function playStation(index, channel_list)
                     })
                     radio_player.setOnErrorListener(MediaPlayer.OnErrorListener{
                         onError = function(mp, what, extra)
+                            if myReq ~= playRequestNo then return true end
                             isPlaying = false
-                            updatePlayerUI(station, "Status: Error Playing " .. station.n)
+                            updatePlayerUI(station, "Status: " .. station.n .. " ka stream load nahi ho saka")
+                            tts(station.n .. " ka stream load nahi ho saka")
                             return true
                         end
                     })
-                    
-                elseif station.type == "TV" then
+                end)
+
+            elseif station.type == "TV" then
+                pcall(function()
                     local videoMode = prefs.getString("video_display_mode", "ON")
-                    if videoMode == "ON" and tv_video_view then
-                        tv_video_view.setVisibility(View.VISIBLE)
-                    end
-                    tv_video_view.setVideoURI(Uri.parse(station.u))
-                    tv_video_view.setOnPreparedListener(MediaPlayer.OnPreparedListener{
-                        onPrepared = function(mp)
-                            mp.start()
-                            isPlaying = true
-                            if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
-                            updatePlayerUI(station, "Playing: " .. station.n)
-                            tts(station.n .. " play ho gaya hai")
-                        end
-                    })
-                    tv_video_view.setOnErrorListener(MediaPlayer.OnErrorListener{
-                        onError = function(mp, what, extra)
-                            isPlaying = false
-                            updatePlayerUI(station, "Status: Error Playing " .. station.n)
-                            return true
-                        end
-                    })
-                    tv_video_view.start()
-                end
-            end)
-            
-            -- 15 SECOND TIMEOUT AUTO-REMOVE LOGIC
-            timeoutRunnable = Runnable{
-                run = function()
-                    if not isPlaying then
-                        tts(station.n .. " server down hai, isko remove kar ke agla channel play kar raha hoon.")
-                        table.remove(channel_list, current_station_index)
-                        
-                        -- Update adapter instantly
-                        if channelAdapter then
-                            channelAdapter.clear()
-                            for _, v in ipairs(channel_list) do channelAdapter.add(v.n) end
-                        end
-                        
-                        -- Remove from Favorites if playing from there
-                        if current_category_title == "Favorites" then 
-                            local isFav, fIdx = isFavorite(station.u, station.type)
-                            if isFav then 
-                                if station.type == "RADIO" then table.remove(list_favorites_radio, fIdx)
-                                else table.remove(list_favorites_tv, fIdx) end
-                                saveFavorites() 
+                    if tv_video_view then
+                        active_tv_backend = "VIDEOVIEW"
+                        tv_video_view.setVisibility(videoMode == "ON" and View.VISIBLE or View.GONE)
+                        tv_video_view.setVideoURI(Uri.parse(station.u))
+                        tv_video_view.setOnPreparedListener(MediaPlayer.OnPreparedListener{
+                            onPrepared = function(mp)
+                                if myReq ~= playRequestNo then return end
+                                mp.start()
+                                isPlaying = true
+                                if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
+                                updatePlayerUI(station, "Playing: " .. station.n)
+                                tts(station.n .. " play ho gaya hai")
                             end
-                        end
-                        
-                        -- Play Next Automatic
-                        if #channel_list > 0 then
-                            if current_station_index > #channel_list then current_station_index = 1 end
-                            playStation(current_station_index, channel_list)
-                        else
-                            tts("List khatam ho gayi.")
-                            updatePlayerUI({n="None", u="", type=station.type}, "Status: No Channels Left")
-                        end
+                        })
+                        tv_video_view.setOnErrorListener(MediaPlayer.OnErrorListener{
+                            onError = function(mp, what, extra)
+                                if myReq ~= playRequestNo then return true end
+                                isPlaying = false
+                                updatePlayerUI(station, "Status: " .. station.n .. " ka stream load nahi ho saka")
+                                tts(station.n .. " ka stream load nahi ho saka")
+                                return true
+                            end
+                        })
+                        tv_video_view.start()
                     end
-                end
-            }
-            mainHandler.postDelayed(timeoutRunnable, 15000) -- EXACTLY 15 SECONDS WAIT
+                end)
+
+            elseif station.type == "YT_TV" then
+                updatePlayerUI(station, "Status: " .. station.n .. " dhoondh raha hai...")
+                findYouTubeStreamOrLatest(station.n, station.allow_latest == true, myReq, function(status, foundId, mode)
+                    if myReq ~= playRequestNo then return end
+                    if status == "NETERROR" then
+                        updatePlayerUI(station, "Status: Internet connection ka masla")
+                        tts(station.n .. " nahi chala, internet connection check karein")
+                        return
+                    end
+                    if status ~= "OK" or not foundId then
+                        updatePlayerUI(station, "Status: " .. station.n .. " is waqt live nahi hai")
+                        tts(station.n .. " is waqt live nahi hai")
+                        return
+                    end
+                    loadYouTubeVideoInWebView(station, foundId, mode, myReq)
+                end)
+            end
         end
     }
-    mainHandler.postDelayed(playRunnable, 1000) -- EXACTLY 1 SECOND PLAY DELAY
+    mainHandler.postDelayed(playRunnable, 800)
 end
 
 -- ==========================================
@@ -528,7 +1028,7 @@ local function switchPage(page_name, focus_element)
     views.page_player.setVisibility(View.GONE)
     views.page_settings.setVisibility(View.GONE)
     views.page_countries.setVisibility(View.GONE)
-    
+
     views[page_name].setVisibility(View.VISIBLE)
     if focus_element then focusOnView(focus_element) end
 end
@@ -539,7 +1039,7 @@ end
 local function buildLayout()
     local main_layout = {
         FrameLayout, layout_width="fill", layout_height="fill", backgroundColor="#ffffff",
-        
+
         -- PAGE 1: MAIN MENU
         { RelativeLayout, id="page_main", layout_width="fill", layout_height="fill",
             { LinearLayout, id="mainBottomBar", layout_width="fill", layout_height="wrap_content", layout_alignParentBottom="true", padding="10dp", gravity="center",
@@ -554,8 +1054,8 @@ local function buildLayout()
                 }
             }
         },
-        
-        -- PAGE 2: SETTINGS & SUPPORT (Combined)
+
+        -- PAGE 2: SETTINGS & SUPPORT
         { RelativeLayout, id="page_settings", layout_width="fill", layout_height="fill", visibility=View.GONE,
             { LinearLayout, id="setBottomBar", layout_width="fill", layout_height="wrap_content", layout_alignParentBottom="true", padding="10dp", gravity="center",
                 { Button, id="btn_settings_back", text="Go Back", layout_width="fill", layout_height="60dp" }
@@ -563,7 +1063,7 @@ local function buildLayout()
             { ScrollView, layout_width="fill", layout_height="fill", layout_above="setBottomBar",
                 { LinearLayout, orientation="vertical", layout_width="fill", layout_height="wrap_content", padding="15dp",
                     { TextView, id="tv_set_title", text="Settings & Support", textSize="22sp", gravity="center", textColor="#2196F3", layout_marginBottom="20dp", layout_width="fill", focusable=true },
-                    { EditText, id="edt_sleep", hint="Sleep Timer (e.g., 30 mins)", inputType=2, layout_width="fill", layout_marginBottom="10dp" },
+                    { EditText, id="edt_sleep", hint="Sleep Timer (minutes)", inputType=2, layout_width="fill", layout_marginBottom="10dp" },
                     { Button, id="btn_set_sleep", text="Set Sleep Timer", layout_width="fill", layout_height="55dp", layout_marginBottom="20dp" },
                     { Button, id="btn_video_mode", text="Video Display Mode: ON", layout_width="fill", layout_height="55dp", layout_marginBottom="20dp" },
                     { TextView, text="Creator: " .. CREATOR, textSize="18sp", gravity="center", layout_marginBottom="10dp", layout_width="fill", focusable=true },
@@ -588,14 +1088,14 @@ local function buildLayout()
                         -- Radio Categories
                         { Button, id="cat_fm", text="FM Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
                         { Button, id="cat_radio", text="Radio Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
-                        { Button, id="cat_islami_radio", text="Islami Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
+                        { Button, id="cat_islami_radio", text="Islamic Radio Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
                         -- TV Categories
                         { Button, id="cat_tv_news", text="News Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
-                        { Button, id="cat_tv_ent", text="Entertainment & Movies", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
+                        { Button, id="cat_tv_ent", text="Entertainment Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
+                        { Button, id="cat_tv_sports", text="Sports Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
                         { Button, id="cat_tv_islamic", text="Islamic Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
                         { Button, id="cat_tv_music", text="Music Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
-                        { Button, id="cat_tv_sports", text="Sports Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE },
-                        { Button, id="cat_tv_other", text="Other Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE }
+                        { Button, id="cat_tv_other", text="Other & Regional Channels", layout_width="fill", layout_marginBottom="10dp", layout_height="55dp", visibility=View.GONE }
                     }
                 }
             }
@@ -627,9 +1127,8 @@ local function buildLayout()
             }
         },
 
-        -- PAGE 6: PLAYER (Fixed Bottom Buttons & Full Screen Logic)
+        -- PAGE 6: PLAYER (Fixed Bottom Buttons & Full Screen Logic, No Copy Link Button)
         { RelativeLayout, id="page_player", layout_width="fill", layout_height="fill", visibility=View.GONE,
-            -- Normal Mode Controls
             { LinearLayout, id="playerBottomBar", orientation="vertical", layout_width="fill", layout_height="wrap_content", layout_alignParentBottom="true", padding="10dp", backgroundColor="#eeeeee",
                 { LinearLayout, orientation="horizontal", layout_width="fill", layout_marginBottom="5dp",
                     { Button, id="btn_prev", text="Previous", layout_weight="1" },
@@ -643,26 +1142,48 @@ local function buildLayout()
                 { Button, id="btn_player_close", text="Close Player (Stop)", layout_width="fill", layout_height="60dp" }
             },
             { LinearLayout, id="playerTopContent", orientation="vertical", layout_width="fill", layout_height="fill", layout_above="playerBottomBar", padding="15dp", gravity="center",
-                { FrameLayout, id="videoContainer", layout_width="fill", layout_height="220dp", focusable=false, layout_marginBottom="20dp" },
+                { FrameLayout, id="videoContainer", layout_width="fill", layout_height="220dp", focusable=false, layout_marginBottom="20dp", backgroundColor="#000000" },
                 { TextView, id="tv_player_status", text="Status: Waiting...", textSize="18sp", gravity="center", layout_width="fill", focusable=true }
             },
-            -- Exit Full Screen Button (Darmiyan mein, Niche Home Button ke paas)
             { RelativeLayout, id="fullScreenControls", layout_width="fill", layout_height="fill", visibility=View.GONE,
                 { Button, id="btn_exit_fullscreen", text="Exit Full Screen", layout_width="wrap_content", layout_height="60dp", layout_alignParentBottom="true", layout_centerHorizontal="true", layout_marginBottom="20dp" }
             }
         }
     }
-    
+
     local view = loadlayout(main_layout, views)
-    
-    -- Inject VideoView programmatically
+
+    -- Inject Native VideoView (for international .m3u8 TV channels)
     tv_video_view = VideoView(service)
     tv_video_view.setFocusable(false)
     tv_video_view.setFocusableInTouchMode(false)
     tv_video_view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO)
+    tv_video_view.setVisibility(View.GONE)
     local params = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     views.videoContainer.addView(tv_video_view, params)
-    
+
+    -- Inject Built-in Silent WebView (TalkBack Hidden -> Only App Buttons Read)
+    pcall(function()
+        tv_web_view = WebView(service)
+        tv_web_view.setSoundEffectsEnabled(false)
+        tv_web_view.setFocusable(false)
+        tv_web_view.setFocusableInTouchMode(false)
+        tv_web_view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO)
+        local ws = tv_web_view.getSettings()
+        ws.setJavaScriptEnabled(true)
+        ws.setDomStorageEnabled(true)
+        ws.setDatabaseEnabled(true)
+        ws.setMediaPlaybackRequiresUserGesture(false)
+        ws.setUseWideViewPort(true)
+        ws.setLoadWithOverviewMode(true)
+        pcall(function() ws.setMixedContentMode(0) end)
+        pcall(function() tv_web_view.setLayerType(View.LAYER_TYPE_HARDWARE, nil) end)
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        tv_web_view.setWebChromeClient(WebChromeClient())
+        tv_web_view.setVisibility(View.GONE)
+        views.videoContainer.addView(tv_web_view, params)
+    end)
+
     local dialog_builder = AlertDialog.Builder(service)
     dialog_builder.setView(view)
     dialog_builder.setCancelable(false)
@@ -670,40 +1191,41 @@ local function buildLayout()
     alert.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     alert.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
     alert.show()
-    
-    -- Event: Main Menu Actions
-    views.btn_exit.onClick = function() 
-        pcall(function() radio_player.stop() radio_player.release() end)
-        pcall(function() tv_video_view.stopPlayback() end)
-        tts("Extension closed")
-        alert.dismiss() 
+
+    -- Event: Main Menu Exit
+    views.btn_exit.onClick = function()
+        if sleepRunnable then mainHandler.removeCallbacks(sleepRunnable) sleepRunnable = nil end
+        stopAllMedia()
+        pcall(function() radio_player.release() end)
+        pcall(function() if tv_web_view then tv_web_view.destroy() end end)
+        tts("App closed")
+        alert.dismiss()
     end
-    
-    -- Event: Settings Menu & WhatsApp Fix
+
+    -- Event: Settings Menu
     local current_video_mode = prefs.getString("video_display_mode", "ON")
     views.btn_video_mode.setText("Video Display Mode: " .. current_video_mode)
-    
+
     views.btn_video_mode.onClick = function()
         current_video_mode = (current_video_mode == "ON") and "OFF" or "ON"
         editor.putString("video_display_mode", current_video_mode).apply()
         views.btn_video_mode.setText("Video Display Mode: " .. current_video_mode)
         if current_video_mode == "OFF" then
-            tts("Sirf audio mode on kar diya gaya hai, TV video hide ho jayegi.")
+            tts("Audio only mode enabled. TV video will stay hidden.")
         else
-            tts("Video mode on kar diya gaya hai.")
+            tts("Video display mode enabled.")
         end
     end
-    
+
     views.btn_copy_wa.onClick = function()
         local cm = service.getSystemService(Context.CLIPBOARD_SERVICE)
         local clip = ClipData.newPlainText("WhatsApp", WHATSAPP_NUMBER)
         cm.setPrimaryClip(clip)
-        tts("WhatsApp number copy ho gaya hai.")
+        tts("WhatsApp number copied.")
     end
-    
+
     views.btn_contact_wa.onClick = function()
-        pcall(function() radio_player.stop() end)
-        pcall(function() tv_video_view.stopPlayback() end)
+        stopAllMedia()
         alert.dismiss()
         local intent = Intent(Intent.ACTION_VIEW)
         intent.setData(Uri.parse("https://wa.me/" .. WHATSAPP_NUMBER))
@@ -712,36 +1234,53 @@ local function buildLayout()
     end
 
     views.btn_set_sleep.onClick = function()
-        local time = views.edt_sleep.getText().toString()
-        if time ~= "" then
-            tts("Sleep timer set for " .. time .. " minutes")
+        local timeStr = views.edt_sleep.getText().toString()
+        local mins = tonumber(timeStr)
+        if mins and mins > 0 then
+            if sleepRunnable then mainHandler.removeCallbacks(sleepRunnable) end
+            tts("Sleep timer set for " .. mins .. " minutes.")
             switchPage("page_main", views.btn_nav_settings)
-            mainHandler.postDelayed(Runnable{
+            sleepRunnable = Runnable{
                 run = function()
-                    tts("Sleep timer poora ho gaya hai, app band ho rahi hai")
-                    pcall(function() radio_player.stop() tv_video_view.stopPlayback() end)
+                    tts("Sleep timer finished. Closing app.")
+                    stopAllMedia()
+                    pcall(function() radio_player.release() end)
+                    pcall(function() if tv_web_view then tv_web_view.destroy() end end)
                     alert.dismiss()
                 end
-            }, tonumber(time) * 60 * 1000)
+            }
+            mainHandler.postDelayed(sleepRunnable, mins * 60 * 1000)
         else
-            tts("Please enter minutes")
+            tts("Please enter valid minutes.")
         end
     end
-    
+
     views.btn_nav_settings.onClick = function() tts("Settings") switchPage("page_settings", views.tv_set_title) end
     views.btn_settings_back.onClick = function() tts("Main Menu") switchPage("page_main", views.btn_nav_settings) end
-    
+
     -- Event: Countries List Setup
     local countryAdapter = ArrayAdapter(service, android.R.layout.simple_list_item_1, {})
     views.lv_countries.setAdapter(countryAdapter)
-    for i, v in ipairs(countries) do countryAdapter.add(v.name) end
-    
+    for _, v in ipairs(countries) do countryAdapter.add(v.name) end
+
+    local function showTVCategoriesUI(cname)
+        views.tv_loading_cat.setVisibility(View.GONE)
+        views.btn_select_country.setText("Country: " .. cname .. " (Total: " .. total_country_channels .. ")")
+        views.cat_tv_news.setVisibility(#list_tv_news > 0 and View.VISIBLE or View.GONE)
+        views.cat_tv_ent.setVisibility(#list_tv_ent > 0 and View.VISIBLE or View.GONE)
+        views.cat_tv_sports.setVisibility(#list_tv_sports > 0 and View.VISIBLE or View.GONE)
+        views.cat_tv_islamic.setVisibility(#list_tv_islamic > 0 and View.VISIBLE or View.GONE)
+        views.cat_tv_music.setVisibility(#list_tv_music > 0 and View.VISIBLE or View.GONE)
+        views.cat_tv_other.setVisibility(#list_tv_other > 0 and View.VISIBLE or View.GONE)
+        tts("TV channels loaded")
+    end
+
     local function fetchAPIAndCategories(code, cname)
         views.tv_loading_cat.setVisibility(View.VISIBLE)
         views.cat_fm.setVisibility(View.GONE) views.cat_radio.setVisibility(View.GONE) views.cat_islami_radio.setVisibility(View.GONE)
         views.cat_tv_news.setVisibility(View.GONE) views.cat_tv_ent.setVisibility(View.GONE) views.cat_tv_islamic.setVisibility(View.GONE)
         views.cat_tv_music.setVisibility(View.GONE) views.cat_tv_sports.setVisibility(View.GONE) views.cat_tv_other.setVisibility(View.GONE)
-        
+
         if current_play_type == "RADIO" then
             if code == "ALL" then
                 categorizeRadioChannels({}, code)
@@ -750,202 +1289,239 @@ local function buildLayout()
                 views.cat_fm.setVisibility(#list_fm > 0 and View.VISIBLE or View.GONE)
                 views.cat_radio.setVisibility(#list_radio > 0 and View.VISIBLE or View.GONE)
                 views.cat_islami_radio.setVisibility(#list_islami_radio > 0 and View.VISIBLE or View.GONE)
+                tts("Radio channels loaded")
                 return
             end
             Http.get(active_radio_api .. "/stations/bycountrycodeexact/" .. code .. "?limit=5000&hidebroken=true", function(code_http, content)
-                mainHandler.post(function()
-                    views.tv_loading_cat.setVisibility(View.GONE)
-                    if code_http == 200 then
-                        local s, d = pcall(cjson.decode, content)
-                        if s then categorizeRadioChannels(d, code) else categorizeRadioChannels({}, code) end
-                    else categorizeRadioChannels({}, code) end
-                    views.btn_select_country.setText("Country: " .. cname .. " (Total: " .. total_country_channels .. ")")
-                    views.cat_fm.setVisibility(#list_fm > 0 and View.VISIBLE or View.GONE)
-                    views.cat_radio.setVisibility(#list_radio > 0 and View.VISIBLE or View.GONE)
-                    views.cat_islami_radio.setVisibility(#list_islami_radio > 0 and View.VISIBLE or View.GONE)
-                    tts("Radio Channels loaded")
-                end)
+                mainHandler.post(Runnable{
+                    run = function()
+                        views.tv_loading_cat.setVisibility(View.GONE)
+                        if code_http == 200 then
+                            local s, d = pcall(cjson.decode, content)
+                            if s then categorizeRadioChannels(d, code) else categorizeRadioChannels({}, code) end
+                        else
+                            categorizeRadioChannels({}, code)
+                        end
+                        views.btn_select_country.setText("Country: " .. cname .. " (Total: " .. total_country_channels .. ")")
+                        views.cat_fm.setVisibility(#list_fm > 0 and View.VISIBLE or View.GONE)
+                        views.cat_radio.setVisibility(#list_radio > 0 and View.VISIBLE or View.GONE)
+                        views.cat_islami_radio.setVisibility(#list_islami_radio > 0 and View.VISIBLE or View.GONE)
+                        tts("Radio channels loaded")
+                    end
+                })
             end)
-            
+
         elseif current_play_type == "TV" then
-            Http.get(tv_channels_api, function(code_http, content)
-                mainHandler.post(function()
-                    views.tv_loading_cat.setVisibility(View.GONE)
-                    if code_http == 200 then
-                        local s, d = pcall(cjson.decode, content)
-                        if s then categorizeTVChannels(d, code) else categorizeTVChannels({}, code) end
-                    else categorizeTVChannels({}, code) end
-                    
-                    views.btn_select_country.setText("Country: " .. cname .. " (Total: " .. total_country_channels .. ")")
-                    views.cat_tv_news.setVisibility(#list_tv_news > 0 and View.VISIBLE or View.GONE)
-                    views.cat_tv_ent.setVisibility(#list_tv_ent > 0 and View.VISIBLE or View.GONE)
-                    views.cat_tv_islamic.setVisibility(#list_tv_islamic > 0 and View.VISIBLE or View.GONE)
-                    views.cat_tv_music.setVisibility(#list_tv_music > 0 and View.VISIBLE or View.GONE)
-                    views.cat_tv_sports.setVisibility(#list_tv_sports > 0 and View.VISIBLE or View.GONE)
-                    views.cat_tv_other.setVisibility(#list_tv_other > 0 and View.VISIBLE or View.GONE)
-                    tts("TV Channels loaded")
-                end)
+            if code == "PK" or code == "ALL" then
+                categorizeTVChannels({}, code)
+                showTVCategoriesUI(cname)
+                return
+            end
+            -- Non-Pakistan countries: fetch live country playlist via iptv-org API
+            local m3uUrl = iptv_m3u_base .. string.lower(code) .. ".m3u"
+            Http.get(m3uUrl, function(code_http, content)
+                mainHandler.post(Runnable{
+                    run = function()
+                        local parsed = {}
+                        if code_http == 200 and content then
+                            parsed = parseM3U(content)
+                        end
+                        categorizeTVChannels(parsed, code)
+                        showTVCategoriesUI(cname)
+                    end
+                })
             end)
         end
     end
-    
+
     views.lv_countries.setOnItemClickListener(AdapterView.OnItemClickListener{
         onItemClick = function(parent, v, position, id)
             saved_country_index = position
-            editor.putInt("saved_country_index", saved_country_index).apply()
-            local selected_name = countries[position+1].name
+            saved_country_code = countries[position + 1].code
+            editor.putString("saved_country_code", saved_country_code).apply()
+            local selected_name = countries[position + 1].name
             views.btn_select_country.setText("Loading: " .. selected_name .. "...")
             tts(selected_name .. " selected")
             switchPage("page_categories", views.btn_select_country)
-            fetchAPIAndCategories(countries[position+1].code, selected_name)
+            fetchAPIAndCategories(saved_country_code, selected_name)
         end
     })
-    
+
     views.btn_select_country.onClick = function() switchPage("page_countries", views.tv_country_title) tts("Select Country") end
     views.btn_countries_back.onClick = function() switchPage("page_categories", views.btn_select_country) end
-    
+
     -- Event: Categories Actions
     views.btn_nav_fm.onClick = function()
         current_play_type = "RADIO"
-        local current_cname = countries[saved_country_index+1].name
+        local current_cname = countries[saved_country_index + 1].name
         views.tv_cat_title.setText("FM Radio Categories")
         views.btn_select_country.setText("Loading: " .. current_cname .. "...")
         switchPage("page_categories", views.tv_cat_title)
-        fetchAPIAndCategories(countries[saved_country_index+1].code, current_cname)
-        tts("Radio Categories opened")
+        fetchAPIAndCategories(countries[saved_country_index + 1].code, current_cname)
+        tts("Radio categories opened")
     end
-    
+
     views.btn_nav_tv.onClick = function()
         current_play_type = "TV"
-        local current_cname = countries[saved_country_index+1].name
+        local current_cname = countries[saved_country_index + 1].name
         views.tv_cat_title.setText("Live TV Categories")
         views.btn_select_country.setText("Loading: " .. current_cname .. "...")
         switchPage("page_categories", views.tv_cat_title)
-        fetchAPIAndCategories(countries[saved_country_index+1].code, current_cname)
-        tts("TV Categories opened")
+        fetchAPIAndCategories(countries[saved_country_index + 1].code, current_cname)
+        tts("TV categories opened")
     end
-    
-    views.btn_cat_back.onClick = function() 
-        if current_play_type == "RADIO" then switchPage("page_main", views.btn_nav_fm) else switchPage("page_main", views.btn_nav_tv) end
-        tts("Main Menu") 
+
+    views.btn_cat_back.onClick = function()
+        if current_play_type == "RADIO" then
+            switchPage("page_main", views.btn_nav_fm)
+        else
+            switchPage("page_main", views.btn_nav_tv)
+        end
+        tts("Main Menu")
     end
-    
+
     channelAdapter = ArrayAdapter(service, android.R.layout.simple_list_item_1, {})
     views.lv_channels.setAdapter(channelAdapter)
-    
+
     local function openChannelList(title, list_data)
         current_category_title = title
+        full_category_list = list_data
         current_playing_list = list_data
+        views.edt_list_search.setText("")
         channelAdapter.clear()
         for _, v in ipairs(list_data) do channelAdapter.add(v.n) end
         views.tv_list_header.setText(title .. " (" .. #list_data .. ")")
         switchPage("page_list", views.tv_list_header)
         tts(title .. " opened")
     end
-    
-    views.cat_fav.onClick = function() 
-        if current_play_type == "RADIO" then openChannelList("Favorites", list_favorites_radio)
-        else openChannelList("Favorites", list_favorites_tv) end
+
+    views.cat_fav.onClick = function()
+        if current_play_type == "RADIO" then
+            openChannelList("Favorites", list_favorites_radio)
+        else
+            openChannelList("Favorites", list_favorites_tv)
+        end
     end
-    
+
     views.cat_fm.onClick = function() openChannelList("FM Channels", list_fm) end
     views.cat_radio.onClick = function() openChannelList("Radio Channels", list_radio) end
-    views.cat_islami_radio.onClick = function() openChannelList("Islami Channels", list_islami_radio) end
-    
+    views.cat_islami_radio.onClick = function() openChannelList("Islamic Radio Channels", list_islami_radio) end
+
     views.cat_tv_news.onClick = function() openChannelList("News Channels", list_tv_news) end
-    views.cat_tv_ent.onClick = function() openChannelList("Entertainment", list_tv_ent) end
+    views.cat_tv_ent.onClick = function() openChannelList("Entertainment Channels", list_tv_ent) end
+    views.cat_tv_sports.onClick = function() openChannelList("Sports Channels", list_tv_sports) end
     views.cat_tv_islamic.onClick = function() openChannelList("Islamic Channels", list_tv_islamic) end
     views.cat_tv_music.onClick = function() openChannelList("Music Channels", list_tv_music) end
-    views.cat_tv_sports.onClick = function() openChannelList("Sports Channels", list_tv_sports) end
-    views.cat_tv_other.onClick = function() openChannelList("Other Channels", list_tv_other) end
-    
-    -- Event: Channel List Actions
+    views.cat_tv_other.onClick = function() openChannelList("Other & Regional Channels", list_tv_other) end
+
+    -- Event: Channel List Search
     views.btn_list_search.onClick = function()
-        local q = string.lower(views.edt_list_search.getText().toString())
+        local q = string.lower(views.edt_list_search.getText().toString()):gsub("^%s+", ""):gsub("%s+$", "")
         channelAdapter.clear()
+        if q == "" then
+            current_playing_list = full_category_list
+            for _, ch in ipairs(full_category_list) do channelAdapter.add(ch.n) end
+            views.tv_list_header.setText(current_category_title .. " (" .. #current_playing_list .. ")")
+            tts("Showing all channels")
+            return
+        end
         local temp = {}
-        for _, ch in ipairs(current_playing_list) do
-            if string.find(string.lower(ch.n), q, 1, true) then 
+        for _, ch in ipairs(full_category_list) do
+            if string.find(string.lower(ch.n), q, 1, true) then
                 channelAdapter.add(ch.n)
                 table.insert(temp, ch)
             end
         end
         current_playing_list = temp
-        tts("Search complete")
+        views.tv_list_header.setText(current_category_title .. " (" .. #temp .. ")")
+        tts("Found " .. #temp .. " channels")
     end
-    
-    views.btn_list_back.onClick = function() switchPage("page_categories", views.tv_cat_title) tts("Back to Categories") end
-    
+
+    views.btn_list_back.onClick = function() switchPage("page_categories", views.tv_cat_title) tts("Back to categories") end
+
     views.lv_channels.setOnItemClickListener(AdapterView.OnItemClickListener{
         onItemClick = function(parent, v, position, id)
             switchPage("page_player", views.tv_player_status)
             playStation(position + 1, current_playing_list)
         end
     })
-    
+
     -- Event: Player Actions
     views.btn_play_pause.onClick = function()
         local st = current_playing_list[current_station_index]
-        if current_play_type == "RADIO" and radio_player then
-            if isPlaying then 
-                radio_player.pause() 
+        if not st then return end
+
+        if st.type == "RADIO" and radio_player then
+            if isPlaying then
+                radio_player.pause()
                 isPlaying = false
                 if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
-                tts(st.n .. " pause ho gaya hai") 
-            else 
-                radio_player.start() 
+                tts(st.n .. " pause ho gaya hai")
+            else
+                radio_player.start()
                 isPlaying = true
-                tts(st.n .. " play ho gaya hai") 
+                tts(st.n .. " play ho gaya hai")
             end
-        elseif current_play_type == "TV" and tv_video_view then
-            if isPlaying then 
-                tv_video_view.pause() 
+        elseif active_tv_backend == "VIDEOVIEW" and tv_video_view then
+            if isPlaying then
+                tv_video_view.pause()
                 isPlaying = false
                 if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
-                tts(st.n .. " pause ho gaya hai") 
-            else 
-                tv_video_view.start() 
+                tts(st.n .. " pause ho gaya hai")
+            else
+                tv_video_view.start()
                 isPlaying = true
-                tts(st.n .. " play ho gaya hai") 
+                tts(st.n .. " play ho gaya hai")
+            end
+        elseif active_tv_backend == "WEBVIEW" and tv_web_view then
+            if isPlaying then
+                pcall(function()
+                    tv_web_view.evaluateJavascript("(function(){ window.__userPaused=true; var v=document.querySelector('video'); if(v){ v.pause(); } })();", nil)
+                end)
+                isPlaying = false
+                if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) timeoutRunnable = nil end
+                tts(st.n .. " pause ho gaya hai")
+            else
+                pcall(function()
+                    tv_web_view.evaluateJavascript("(function(){ window.__userPaused=false; var v=document.querySelector('video'); if(v){ v.muted=false; v.volume=1.0; v.play().catch(function(){}); } })();", nil)
+                end)
+                isPlaying = true
+                tts(st.n .. " play ho gaya hai")
             end
         end
-        if st then updatePlayerUI(st) end
+        updatePlayerUI(st)
     end
-    
-    views.btn_next.onClick = function() 
+
+    views.btn_next.onClick = function()
         if current_playing_list and #current_playing_list > 0 then
-            playStation(current_station_index + 1, current_playing_list) 
+            playStation(current_station_index + 1, current_playing_list)
         end
     end
-    
-    views.btn_prev.onClick = function() 
+
+    views.btn_prev.onClick = function()
         if current_playing_list and #current_playing_list > 0 then
-            playStation(current_station_index - 1, current_playing_list) 
+            playStation(current_station_index - 1, current_playing_list)
         end
     end
-    
+
     views.btn_fav.onClick = function()
         local st = current_playing_list[current_station_index]
         if not st then return end
-        local isFav, idx = isFavorite(st.u, st.type)
-        if isFav then 
-            if st.type == "RADIO" then table.remove(list_favorites_radio, idx) else table.remove(list_favorites_tv, idx) end
-            tts("Favorite se remove ho gaya") 
-        else 
-            if st.type == "RADIO" then table.insert(list_favorites_radio, st) else table.insert(list_favorites_tv, st) end
-            tts("Favorite mein add ho gaya") 
+        local favType = (st.type == "RADIO") and "RADIO" or "TV"
+        local isFav, idx = isFavorite(st.u, favType)
+        if isFav then
+            if favType == "RADIO" then table.remove(list_favorites_radio, idx) else table.remove(list_favorites_tv, idx) end
+            tts("Favorite se remove ho gaya")
+        else
+            if favType == "RADIO" then table.insert(list_favorites_radio, st) else table.insert(list_favorites_tv, st) end
+            tts("Favorite mein add ho gaya")
         end
         saveFavorites()
         updatePlayerUI(st)
     end
-    
+
     views.btn_player_close.onClick = function()
-        pcall(function() radio_player.stop() end)
-        pcall(function() tv_video_view.stopPlayback() tv_video_view.setVisibility(View.GONE) end)
-        isPlaying = false
-        if playRunnable then mainHandler.removeCallbacks(playRunnable) end
-        if timeoutRunnable then mainHandler.removeCallbacks(timeoutRunnable) end
-        
+        stopAllMedia()
         switchPage("page_list")
         pcall(function()
             views.lv_channels.setSelection(current_station_index - 1)
@@ -954,41 +1530,39 @@ local function buildLayout()
         end)
         tts("Player closed")
     end
-    
+
     -- FULL SCREEN LOGIC
     views.btn_fullscreen.onClick = function()
-        if current_play_type ~= "TV" then
-            tts("Yeh button sirf TV channels ke liye hai")
+        if current_station_mode ~= "TV" and current_station_mode ~= "YT_TV" then
+            tts("Full screen sirf TV channels ke liye hai.")
             return
         end
         views.playerBottomBar.setVisibility(View.GONE)
         views.tv_player_status.setVisibility(View.GONE)
-        
-        -- Change Container Size to Match Parent
+
         local lp = views.videoContainer.getLayoutParams()
         lp.height = ViewGroup.LayoutParams.MATCH_PARENT
         views.videoContainer.setLayoutParams(lp)
-        
+
         views.fullScreenControls.setVisibility(View.VISIBLE)
         tts("Screen badi ho gayi hai. Choti karne ke liye niche wale button par click karein.")
         focusOnView(views.btn_exit_fullscreen)
     end
-    
+
     views.btn_exit_fullscreen.onClick = function()
         views.fullScreenControls.setVisibility(View.GONE)
-        
-        -- Restore Container Size
+
         local lp = views.videoContainer.getLayoutParams()
         lp.height = 220 * service.getResources().getDisplayMetrics().density
         views.videoContainer.setLayoutParams(lp)
-        
+
         views.playerBottomBar.setVisibility(View.VISIBLE)
         views.tv_player_status.setVisibility(View.VISIBLE)
-        
+
         tts("Screen wapas choti ho gayi hai")
         focusOnView(views.btn_fullscreen)
     end
-    
+
     tts("Welcome to " .. APP_NAME)
     focusOnView(views.tv_main_title)
 end
